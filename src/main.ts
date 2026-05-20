@@ -1,5 +1,12 @@
 import gameMarkup from "./game.html?raw";
 import {
+  startAnalyticsSession,
+  trackGameFinish,
+  trackGameStart,
+  trackPageHide,
+  type GameAnalyticsStats,
+} from "./analytics";
+import {
   fetchTopRankings,
   getStoredRankingName,
   isValidRankingName,
@@ -691,6 +698,7 @@ function startGame() {
   }
   setOverlayState();
   syncHud();
+  trackGameStart();
 }
 
 function beginPlaying(now: number) {
@@ -711,9 +719,24 @@ function finishGame() {
   finalCorrectNode.textContent = String(state.correctCount);
   finalMissNode.textContent = String(state.missCount);
   finalMaxComboNode.textContent = String(state.maxCombo);
+  trackGameFinish(getGameAnalyticsStats());
   prepareRankingSubmission();
   setOverlayState();
   syncHud();
+}
+
+function getGameAnalyticsStats(now = performance.now()): GameAnalyticsStats {
+  return {
+    score: state.score,
+    correctCount: state.correctCount,
+    missCount: state.missCount,
+    maxCombo: state.maxCombo,
+    durationMs: state.startedAt > 0 ? Math.round(now - state.startedAt) : 0,
+  };
+}
+
+function getPageHideAnalyticsStats() {
+  return state.screen === "main" ? undefined : getGameAnalyticsStats();
 }
 
 function setOverlayState() {
@@ -1773,6 +1796,7 @@ syncSoundToggle();
 syncNicknameButton();
 renderExplanationPage();
 installDebugApi();
+startAnalyticsSession();
 loadAssets()
   .then((loadedAssets) => {
     assets = loadedAssets;
@@ -1788,5 +1812,6 @@ loadAssets()
   });
 
 window.addEventListener("pagehide", () => {
+  trackPageHide(getPageHideAnalyticsStats());
   cancelAnimationFrame(animationFrame);
 });

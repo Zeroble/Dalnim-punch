@@ -64,10 +64,12 @@ try {
   Invoke-CheckedSsh "mv /tmp/rankings-api.mjs /opt/dalnim-game/server/rankings-api.mjs && if [ ! -f /etc/dalnim-game/rankings.env ]; then SECRET=`$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'); sudo tee /etc/dalnim-game/rankings.env >/dev/null <<EOF
 RANKINGS_PORT=4174
 RANKINGS_DATA_PATH=/var/lib/dalnim-game/rankings.json
+ANALYTICS_DATA_PATH=/var/lib/dalnim-game/analytics-events.ndjson
 RANKINGS_SECRET=`$SECRET
 EOF
 sudo chmod 600 /etc/dalnim-game/rankings.env
 fi
+if ! sudo grep -q '^ANALYTICS_DATA_PATH=' /etc/dalnim-game/rankings.env; then echo 'ANALYTICS_DATA_PATH=/var/lib/dalnim-game/analytics-events.ndjson' | sudo tee -a /etc/dalnim-game/rankings.env >/dev/null; fi
 sudo tee /etc/systemd/system/dalnim-rankings.service >/dev/null <<'EOF'
 [Unit]
 Description=Dalnim Game Rankings API

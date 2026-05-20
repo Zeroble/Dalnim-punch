@@ -1,6 +1,6 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -9,14 +9,25 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number.parseInt(process.env.RANKINGS_PORT ?? "4174", 10);
 const DATA_PATH =
   process.env.RANKINGS_DATA_PATH ?? path.join(__dirname, "data", "rankings.json");
+const ANALYTICS_DATA_PATH =
+  process.env.ANALYTICS_DATA_PATH ?? path.join(__dirname, "data", "analytics-events.ndjson");
 const SECRET = process.env.RANKINGS_SECRET ?? "dev-ranking-secret-change-me";
 const TOKEN_TTL_MS = 1000 * 60 * 3;
 const MAX_SCORE = 999;
 const TOP_RANKING_LIMIT = 100;
 const HISTOGRAM_BUCKETS = 10;
 const NAME_PATTERN = /^[A-Z]{3}$/u;
+const ANALYTICS_EVENT_TYPES = new Set([
+  "session_start",
+  "heartbeat",
+  "game_start",
+  "game_finish",
+  "page_hide",
+]);
+const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{12,80}$/u;
 
 let writeQueue = Promise.resolve();
+let analyticsWriteQueue = Promise.resolve();
 
 function sendJson(response, status, body) {
   const payload = JSON.stringify(body);
@@ -148,6 +159,94 @@ function enqueueWrite(task) {
   return writeQueue;
 }
 
+function enqueueAnalyticsWrite(task) {
+  analyticsWriteQueue = analyticsWriteQueue.then(task, task);
+  return analyticsWriteQueue;
+}
+
+async function saveAnalyticsEvent(event) {
+  await mkdir(path.dirname(ANALYTICS_DATA_PATH), { recursive: true });
+  await appendFile(ANALYTICS_DATA_PATH, `${JSON.stringify(event)}\n`, "utf8");
+}
+
+function normalizeAnalyticsEvent(body) {
+  if (!body || typeof body !== "object") {
+    return { error: "Invalid analytics event." };
+  }
+
+  const type = typeof body.type === "string" ? body.type : "";
+  const sessionId = typeof body.sessionId === "string" ? body.sessionId : "";
+
+  if (!ANALYTICS_EVENT_TYPES.has(type)) {
+    return { error: "Unknown analytics event type." };
+  }
+
+  if (!SESSION_ID_PATTERN.test(sessionId)) {
+    return { error: "Invalid analytics session." };
+  }
+
+  const event = {
+    id: createId(),
+    type,
+    sessionId,
+    createdAt: new Date().toISOString(),
+  };
+
+  copyStringField(event, body, "clientCreatedAt", 40);
+  copyStringField(event, body, "path", 256);
+  copyStringField(event, body, "referrer", 512);
+  copyStringField(event, body, "language", 40);
+  copyStringField(event, body, "visibilityState", 20);
+  copyDimensionsField(event, body, "viewport");
+  copyDimensionsField(event, body, "screen");
+  copyIntegerField(event, body, "score", -9999, 9999);
+  copyIntegerField(event, body, "correctCount", 0, 9999);
+  copyIntegerField(event, body, "missCount", 0, 9999);
+  copyIntegerField(event, body, "maxCombo", 0, 9999);
+  copyIntegerField(event, body, "durationMs", 0, 1000 * 60 * 60 * 24);
+  copyIntegerField(event, body, "sessionDurationMs", 0, 1000 * 60 * 60 * 24);
+
+  return { event };
+}
+
+function copyStringField(target, source, key, maxLength) {
+  if (typeof source[key] !== "string") {
+    return;
+  }
+
+  target[key] = source[key].slice(0, maxLength);
+}
+
+function copyIntegerField(target, source, key, min, max) {
+  const value = Number(source[key]);
+
+  if (!Number.isFinite(value)) {
+    return;
+  }
+
+  target[key] = Math.min(max, Math.max(min, Math.round(value)));
+}
+
+function copyDimensionsField(target, source, key) {
+  const value = source[key];
+
+  if (!value || typeof value !== "object") {
+    return;
+  }
+
+  const width = Number(value.width);
+  const height = Number(value.height);
+
+  if (!Number.isFinite(width) || !Number.isFinite(height)) {
+    return;
+  }
+
+  target[key] = {
+    width: Math.min(10000, Math.max(0, Math.round(width))),
+    height: Math.min(10000, Math.max(0, Math.round(height))),
+  };
+}
+
 function compareRecords(a, b) {
   if (b.score !== a.score) {
     return b.score - a.score;
@@ -237,6 +336,20 @@ function normalizeSubmission(body) {
 async function handleRequest(request, response) {
   const url = new URL(request.url ?? "/", `http://${request.headers.host ?? "localhost"}`);
 
+  if (request.method === "POST" && url.pathname === "/api/analytics/event") {
+    const body = await readJsonBody(request);
+    const analytics = normalizeAnalyticsEvent(body);
+
+    if (analytics.error) {
+      sendError(response, 400, analytics.error);
+      return;
+    }
+
+    await enqueueAnalyticsWrite(() => saveAnalyticsEvent(analytics.event));
+    sendJson(response, 202, { ok: true });
+    return;
+  }
+
   if (request.method === "POST" && url.pathname === "/api/rankings/session") {
     const token = createSessionToken();
     sendJson(response, 200, {
@@ -308,4 +421,5 @@ const server = createServer((request, response) => {
 server.listen(PORT, "127.0.0.1", () => {
   console.log(`Rankings API listening on http://127.0.0.1:${PORT}`);
   console.log(`Rankings data path: ${DATA_PATH}`);
+  console.log(`Analytics data path: ${ANALYTICS_DATA_PATH}`);
 });
