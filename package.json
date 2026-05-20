@@ -1,0 +1,16 @@
+{
+  "name": "dalnim-game",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "api": "node server/rankings-api.mjs",
+    "dev": "node scripts/vite-cli.mjs dev",
+    "build": "node scripts/vite-cli.mjs build",
+    "preview": "node scripts/vite-cli.mjs preview"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}
